@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set search_path = public, extensions;
-select plan(37);
+select plan(45);
 
 insert into auth.users(id, email, raw_user_meta_data) values
  ('20000000-0000-0000-0000-000000000001', 'owner-a@example.test', '{"full_name":"Owner A","role":"admin","mobile_number":" +91 98765 43210 "}'),
@@ -72,6 +72,11 @@ set local role authenticated;
 select set_config('request.jwt.claims', '{"sub":"20000000-0000-0000-0000-000000000003","role":"authenticated"}', true);
 select is((select count(*)::integer from public.profiles where id::text like '20000000-%'), 4, 'Admin can list owner registrations');
 select is((select count(*)::integer from public.shops where id::text like '30000000-%'), 3, 'Admin can read all moderation states');
+select throws_ok($$update public.profiles set role = 'admin' where id = '20000000-0000-0000-0000-000000000001'$$, '42501', null, 'Authenticated admin cannot promote another account');
+select throws_ok($$update public.profiles set role = 'shop_owner' where id = '20000000-0000-0000-0000-000000000003'$$, '42501', null, 'Authenticated admin cannot transfer access by changing own role');
+select throws_ok($$update public.profiles set email = 'spoofed@example.test' where id = '20000000-0000-0000-0000-000000000003'$$, '42501', null, 'Authenticated admin cannot spoof the profile email');
+select lives_ok($$update public.profiles set full_name = 'Administrator Updated' where id = '20000000-0000-0000-0000-000000000003'$$, 'Administrator can still edit normal profile information');
+select throws_ok($$select private.is_database_operator()$$, '42501', null, 'Authenticated clients cannot invoke the privileged operator helper');
 select lives_ok($$update public.shops set approval_status = 'APPROVED' where id = '30000000-0000-0000-0000-000000000001'$$, 'Admin can approve shops');
 select lives_ok($$update public.shops set approval_status = 'REJECTED', rejection_reason = 'Please correct address' where id = '30000000-0000-0000-0000-000000000002'$$, 'Admin can reject with reason');
 select lives_ok($$update public.shops set is_active = false where id = '30000000-0000-0000-0000-000000000001'$$, 'Admin can disable shops');
@@ -79,6 +84,12 @@ select lives_ok($$insert into public.categories(name) values ('Test category')$$
 with changed as (delete from public.shops where id = '30000000-0000-0000-0000-000000000003' returning id)
 select is((select count(*)::integer from changed), 1, 'Admin can remove shops');
 
+reset role;
+select throws_ok($$update public.profiles set role = 'admin' where id = '20000000-0000-0000-0000-000000000001'$$, '23505', null, 'Unique index prevents a second admin even in trusted SQL');
+select is((select count(*)::integer from public.profiles where role = 'admin'), 1, 'There is exactly one administrator after failed escalation attempts');
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub":"20000000-0000-0000-0000-000000000004","role":"authenticated","user_metadata":{"role":"admin"}}', true);
+select is(private.is_admin(), false, 'Forged user metadata cannot grant administrator access');
 reset role;
 select * from finish();
 rollback;

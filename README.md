@@ -18,7 +18,7 @@ To open the demo even after configuring your real project, run `npm run dev:demo
 ## Connect Supabase
 
 1. Create a Supabase project.
-2. Apply `supabase/migrations/202611240001_initial_schema.sql` to a **fresh** project using the SQL Editor or `supabase db push`.
+2. Apply all files in `supabase/migrations/` in filename order to a **fresh** project using the SQL Editor or `supabase db push`. Existing projects apply only new migrations.
 3. Copy `.env.example` to `.env.local` and enter the project URL and publishable/anon key:
 
    ```dotenv
@@ -29,11 +29,13 @@ To open the demo even after configuring your real project, run `npm run dev:demo
 
 4. Set Supabase Auth's Site URL and allowed redirect URLs for `/owner/dashboard` and `/reset-password`, for both localhost and your deployed domain. Enable email/password authentication and configure email delivery.
 5. Restart the development server. Register an owner through the app and confirm the email. New accounts always receive the `shop_owner` role.
-6. Promote a trusted account to `admin` through the SQL Editor using the bootstrap statement in [Supabase setup](docs/SUPABASE.md).
+6. Assign your confirmed account as the sole administrator through the SQL Editor using `supabase/setup/assign-sole-admin.sql`.
 
 Never put a service-role key or database password in a `VITE_*` variable; those variables are included in browser code. The application uses RLS and protected database triggers for authorization. It does not silently revert to sample data if a configured database fails.
 
 See [Supabase setup and security](docs/SUPABASE.md) for schema, policies, storage, realtime, local Supabase, and administrator setup.
+
+For the exact account setup, Vercel environment variables, remote admin URL, and steps you must complete in your own accounts, follow [Sole administrator and production deployment](docs/ADMIN_ACCESS_AND_DEPLOYMENT.md).
 
 ## Included workflows
 
@@ -67,7 +69,7 @@ npx playwright test
 
 Browser tests use installed Edge on Windows and Playwright Chromium on other systems. Install the latter with `npx playwright install chromium`; set `PLAYWRIGHT_CHANNEL` to override the browser. The tests exercise real browser flows against the local demo, including cross-tab updates and mobile layouts. They do not prove hosted Supabase connectivity.
 
-The PostgreSQL authorization suite is in `supabase/tests/authorization.test.sql`. `npm run test:db` executes the migration and its 37 assertions in PGlite (real PostgreSQL compiled to WASM), with minimal stand-ins for the Supabase service schemas and an assertion adapter. It verifies RLS and triggers, but not hosted authentication, storage HTTP validation, or realtime websocket delivery. Run `supabase test db` against a local Supabase stack for the pgTAP suite. See [QA checklist](docs/QA.md) for the separate, real-service checks before launch.
+The PostgreSQL authorization suite is in `supabase/tests/authorization.test.sql`. `npm run test:db` executes all migrations, 45 authorization assertions, and five administrator-provisioning scenarios in PGlite (real PostgreSQL compiled to WASM), with minimal stand-ins for the Supabase service schemas and an assertion adapter. It verifies RLS and triggers, but not hosted authentication, storage HTTP validation, or realtime websocket delivery. Run `supabase test db` against a local Supabase stack for the pgTAP suite. See [QA checklist](docs/QA.md) for the separate, real-service checks before launch.
 
 ## Deploy to Vercel or Netlify
 
@@ -79,9 +81,9 @@ Both host configuration files are included. Use **Vite**, build command `npm run
 4. Deploy, then add the deployment URL to Supabase Auth's Site URL and redirect allowlist.
 5. Verify direct navigation and refreshing nested URLs, email confirmation/recovery, image uploads, owner isolation, and realtime changes from another browser session.
 
-For a deliberate portfolio demonstration without Supabase, set `VITE_DEMO_MODE=true` at build time. This explicit setting overrides connection values. An unconfigured production build otherwise shows a setup screen, and preview accounts are unavailable in live mode.
+For a deliberate portfolio demonstration without Supabase, set `VITE_DEMO_MODE=true` at build time. This explicit setting overrides connection values. Live Vercel/Netlify builds require both public Supabase variables. A locally built, unconfigured production bundle shows a setup screen; preview accounts are unavailable in live mode. Builds reject privileged keys in public environment variables.
 
-No hosting account, GitHub remote, Supabase project, or secrets are embedded in this repository. Deployment requires your account configuration.
+No passwords or privileged keys are embedded in this repository. Deployment requires your account configuration.
 
 ## Structure
 
@@ -95,6 +97,7 @@ src/
   translations/   English and Kannada dictionaries
 supabase/
   migrations/     Schema, triggers, RLS, storage, realtime
+  setup/          Trusted sole-administrator assignment
   tests/          PostgreSQL authorization assertions
 tests/            Unit and repository tests
 e2e/              Browser workflow tests

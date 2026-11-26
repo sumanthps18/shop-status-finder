@@ -59,16 +59,40 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     if (!isConfigured || !user) return;
     let active = true;
+    let request = 0;
     setLoading(true);
-    api.getProfile(user.id).then((value) => {
-      if (!active) return;
-      if (!value) throw new Error('Your profile could not be loaded. Please try again.');
-      setProfile(value);
-      setAuthError(null);
-    }).catch((error) => {
-      if (active) { setProfile(null); setAuthError(error.message); }
-    }).finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
+    const loadProfile = async () => {
+      const current = ++request;
+      try {
+        const value = await api.getProfile(user.id);
+        if (!active || current !== request) return;
+        if (!value) throw new Error('Your profile could not be loaded. Please try again.');
+        setProfile(value);
+        setAuthError(null);
+      } catch (error) {
+        // Fail closed: do not retain a previously privileged profile after a
+        // failed revalidation. RLS independently checks every database action.
+        if (active && current === request) { setProfile(null); setAuthError(error.message); }
+      } finally {
+        if (active && current === request) setLoading(false);
+      }
+    };
+    loadProfile();
+    const channel = supabase.channel(`profile:${user.id}:${crypto.randomUUID()}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles', filter: `id=eq.${user.id}` }, loadProfile)
+      .subscribe(status => { if (status === 'SUBSCRIBED' && active) loadProfile(); });
+    const onFocus = () => { if (!document.hidden) loadProfile(); };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    const interval = setInterval(onFocus, 30000);
+    return () => {
+      active = false;
+      request++;
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+      supabase.removeChannel(channel);
+    };
   }, [user?.id, sessionRevision]);
 
   const refreshProfile = useCallback(async () => {

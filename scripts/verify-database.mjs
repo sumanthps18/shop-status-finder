@@ -1,7 +1,8 @@
 // Runs the real migration and SQL authorization assertions in PostgreSQL/WASM.
 // Minimal Supabase service tables/functions stand in for hosted Auth/Storage/Realtime.
 // This does not test those HTTP services, email delivery, or websocket transport.
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
+import assert from 'node:assert/strict';
 import { PGlite } from '@electric-sql/pglite';
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
 
@@ -11,7 +12,7 @@ try {
     create role anon; create role authenticated; create role service_role bypassrls; create role supabase_auth_admin;
     create schema extensions; create schema auth; create schema storage; create schema realtime;
     grant usage on schema public, extensions, auth, storage, realtime to anon, authenticated, service_role;
-    create table auth.users(id uuid primary key, email text, raw_user_meta_data jsonb default '{}');
+    create table auth.users(id uuid primary key, email text, raw_user_meta_data jsonb default '{}', email_confirmed_at timestamptz);
     create function auth.uid() returns uuid language sql stable as $$
       select (nullif(current_setting('request.jwt.claims',true),'')::jsonb ->> 'sub')::uuid
     $$;
@@ -27,9 +28,11 @@ try {
       insert into realtime.test_messages values(payload,event,topic,private)
     $$;
   `);
-  const migration = await readFile(new URL('../supabase/migrations/202611240001_initial_schema.sql', import.meta.url), 'utf8');
-  await db.exec(migration);
-  console.log('PASS: Complete migration executed in PostgreSQL.');
+  const migrationsDirectory = new URL('../supabase/migrations/', import.meta.url);
+  for (const filename of (await readdir(migrationsDirectory)).filter(name => name.endsWith('.sql')).sort()) {
+    await db.exec(await readFile(new URL(filename, migrationsDirectory), 'utf8'));
+    console.log(`PASS: Migration ${filename} executed in PostgreSQL.`);
+  }
   // A tiny assertion adapter runs the same SQL cases without requiring the pgTAP extension.
   await db.exec(`
     create function extensions.plan(expected integer) returns text language sql as $$ select '1..' || expected $$;
@@ -69,6 +72,33 @@ try {
   if (assertions.length !== planned) throw new Error(`Expected ${planned} assertions; received ${assertions.length}.`);
   for (const assertion of assertions) console.log(assertion);
   console.log(`PASS: ${assertions.length} PostgreSQL authorization assertions. Hosted services still need integration testing.`);
+  await db.exec(`
+    insert into auth.users(id,email,email_confirmed_at) values
+      ('40000000-0000-0000-0000-000000000001','chosen@example.test',now()),
+      ('40000000-0000-0000-0000-000000000002','previous@example.test',now()),
+      ('40000000-0000-0000-0000-000000000003','unconfirmed@example.test',null);
+    update public.profiles set role='admin' where email='previous@example.test';
+  `);
+  const setup = await readFile(new URL('../supabase/setup/assign-sole-admin.sql', import.meta.url), 'utf8');
+  const assign = email => db.exec(setup.replace("target_email text := 'REPLACE_WITH_YOUR_CONFIRMED_EMAIL'", `target_email text := '${email}'`));
+  const currentAdmin = async () => (await db.query("select email from public.profiles where role='admin'")).rows.map(row => row.email);
+  for (const [label, action] of [
+    ['unchanged placeholder', () => db.exec(setup)],
+    ['missing account', () => assign('missing@example.test')],
+    ['unconfirmed account', () => assign('unconfirmed@example.test')],
+  ]) {
+    await assert.rejects(action);
+    await db.exec('rollback;');
+    assert.deepEqual(await currentAdmin(), ['previous@example.test']);
+    console.log(`PASS: Admin setup rejects ${label} without revoking the existing admin.`);
+  }
+  await assign('chosen@example.test');
+  assert.deepEqual(await currentAdmin(), ['chosen@example.test']);
+  assert.equal((await db.query("select role from public.profiles where email='previous@example.test'")).rows[0].role, 'shop_owner');
+  console.log('PASS: Admin setup assigns the confirmed account and revokes the previous admin atomically.');
+  await assign('chosen@example.test');
+  assert.deepEqual(await currentAdmin(), ['chosen@example.test']);
+  console.log('PASS: Repeating the same admin setup preserves one administrator.');
 } finally {
   await db.close();
 }

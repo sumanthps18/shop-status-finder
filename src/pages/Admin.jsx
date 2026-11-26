@@ -5,7 +5,7 @@ import { useAuth } from '../context/AuthContext'
 import { useI18n } from '../context/I18n'
 import { useToast } from '../context/ToastContext'
 import { useShops } from '../hooks/useShops'
-import { api } from '../lib/api'
+import { api, STALE_SHOP_MESSAGE } from '../lib/api'
 import DashboardShell, { DashboardStats, ApprovalBadge, DashboardLoading, ConfirmDialog, DashboardDialog, LastUpdated } from '../components/DashboardShell'
 import ShopForm from '../components/ShopForm'
 
@@ -56,15 +56,18 @@ export default function Admin() {
     }
     setPending(true)
     try {
-      if (confirm.type === 'approve') await api.moderateShop(confirm.item.id, 'APPROVED', null)
-      else if (confirm.type === 'reject') await api.moderateShop(confirm.item.id, 'REJECTED', reason.trim() || null)
+      if (confirm.type === 'approve') await api.moderateShop(confirm.item.id, 'APPROVED', null, confirm.item.updated_at)
+      else if (confirm.type === 'reject') await api.moderateShop(confirm.item.id, 'REJECTED', reason.trim() || null, confirm.item.updated_at)
       else if (confirm.type === 'toggle') await api.setShopActive(confirm.item.id, !confirm.item.is_active)
       else if (confirm.type === 'delete') await api.deleteShop(confirm.item.id)
       else if (confirm.type === 'category') await api.deleteCategory(confirm.item.id)
       await refresh()
       setConfirm(null); setReview(null)
       toast(t('Changes saved.'), 'success')
-    } catch (err) { toast(t(err.message || 'Unable to save changes.'), 'error') } finally { setPending(false) }
+    } catch (err) {
+      if (err.message === STALE_SHOP_MESSAGE) { setConfirm(null); setReview(null); await refresh() }
+      toast(t(err.message || 'Unable to save changes.'), 'error')
+    } finally { setPending(false) }
   }
   const saveCategory = async e => {
     e.preventDefault(); setCategoryError('')

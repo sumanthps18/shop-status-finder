@@ -5,6 +5,8 @@ import { validateImage } from './utils';
 const editable = ['shop_name', 'owner_name', 'category_id', 'description', 'mobile_number', 'shop_image_url', 'shop_image_path', 'state', 'district', 'taluk', 'village', 'full_address', 'latitude', 'longitude', 'opening_time', 'closing_time'];
 const emit = () => window.dispatchEvent(new Event('shopnear:changed'));
 const checked = ({ data, error }) => { if (error) throw error; return data; };
+export const STALE_SHOP_MESSAGE = 'Shop information changed. Review it before continuing.';
+const nextDemoTimestamp = previous => new Date(Math.max(Date.now(), (Date.parse(previous) || 0) + 1)).toISOString();
 const demoSession = () => { try { return JSON.parse(localStorage.getItem('shopnear:session')); } catch { return null; } };
 async function currentUser() {
   if (!isConfigured) {
@@ -74,7 +76,7 @@ export const api = {
       const now = new Date().toISOString();
       if (existing) {
         const changed = editable.some(key => key in values && values[key] !== existing[key]);
-        Object.assign(existing, values, { updated_at: now });
+        Object.assign(existing, values, { updated_at: nextDemoTimestamp(existing.updated_at) });
         if (changed && actor.role !== 'admin') Object.assign(existing, { approval_status: 'PENDING', rejection_reason: null });
         result = existing;
       } else {
@@ -87,19 +89,28 @@ export const api = {
   async setStatus(id, status) {
     if (!['OPEN', 'CLOSED'].includes(status)) throw new Error('Invalid status.');
     if (isConfigured) checked(await supabase.from('shops').update({ status }).eq('id', id).select().single());
-    else { const data = getDemoData(); const shop = data.shops.find(s => s.id === id); if (!shop) throw new Error('Shop not found.'); await demoActor(data, shop); if (shop.status !== status) Object.assign(shop, { status, status_updated_at: new Date().toISOString() }); saveDemoData(data); }
+    else { const data = getDemoData(); const shop = data.shops.find(s => s.id === id); if (!shop) throw new Error('Shop not found.'); await demoActor(data, shop); const updated_at = nextDemoTimestamp(shop.updated_at); if (shop.status !== status) Object.assign(shop, { status, status_updated_at: new Date().toISOString() }); shop.updated_at = updated_at; saveDemoData(data); }
     emit();
   },
-  async moderateShop(id, approval_status, rejection_reason = null) {
+  async moderateShop(id, approval_status, rejection_reason = null, expectedUpdatedAt) {
     if (!['PENDING', 'APPROVED', 'REJECTED'].includes(approval_status)) throw new Error('Invalid approval status.');
+    if (!expectedUpdatedAt) throw new Error(STALE_SHOP_MESSAGE);
     const values = { approval_status, rejection_reason: approval_status === 'REJECTED' ? rejection_reason || null : null };
-    if (isConfigured) checked(await supabase.from('shops').update(values).eq('id', id).select().single());
-    else { const data = getDemoData(); await demoActor(data, null, true); const shop = data.shops.find(s => s.id === id); if (!shop) throw new Error('Shop not found.'); Object.assign(shop, values); saveDemoData(data); }
+    if (isConfigured) {
+      const updated = checked(await supabase.from('shops').update(values).eq('id', id).eq('updated_at', expectedUpdatedAt).select('id').maybeSingle());
+      if (!updated) throw new Error(STALE_SHOP_MESSAGE);
+    } else {
+      const data = getDemoData(); await demoActor(data, null, true);
+      const shop = data.shops.find(s => s.id === id);
+      if (!shop || shop.updated_at !== expectedUpdatedAt) throw new Error(STALE_SHOP_MESSAGE);
+      Object.assign(shop, values, { updated_at: nextDemoTimestamp(shop.updated_at) });
+      saveDemoData(data);
+    }
     emit();
   },
   async setShopActive(id, is_active) {
     if (isConfigured) checked(await supabase.from('shops').update({ is_active }).eq('id', id).select().single());
-    else { const data = getDemoData(); await demoActor(data, null, true); const shop = data.shops.find(s => s.id === id); if (!shop) throw new Error('Shop not found.'); shop.is_active = is_active; saveDemoData(data); }
+    else { const data = getDemoData(); await demoActor(data, null, true); const shop = data.shops.find(s => s.id === id); if (!shop) throw new Error('Shop not found.'); Object.assign(shop, { is_active, updated_at: nextDemoTimestamp(shop.updated_at) }); saveDemoData(data); }
     emit();
   },
   async deleteShop(id) {

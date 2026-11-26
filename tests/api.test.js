@@ -8,6 +8,7 @@ import { createDemoData, DEMO_KEY } from '../src/lib/demo';
 
 const signIn = id => localStorage.setItem('shopnear:session', JSON.stringify({ user: { id } }));
 const stored = () => JSON.parse(localStorage.getItem(DEMO_KEY));
+const version = id => stored().shops.find(shop => shop.id === id).updated_at;
 
 beforeEach(() => {
   const cache = new Map();
@@ -73,7 +74,7 @@ describe('demo browsing and owner boundaries', () => {
     signIn('demo-owner');
     await expect(api.getShops('admin')).rejects.toThrow('permission');
     await expect(api.getProfiles()).rejects.toThrow('permission');
-    await expect(api.moderateShop('shop-7', 'APPROVED')).rejects.toThrow('permission');
+    await expect(api.moderateShop('shop-7', 'APPROVED', null, version('shop-7'))).rejects.toThrow('permission');
     await expect(api.setShopActive('shop-1', false)).rejects.toThrow('permission');
     await expect(api.deleteShop('shop-1')).rejects.toThrow('permission');
     await expect(api.saveCategory({ name: 'Unauthorized category' })).rejects.toThrow('permission');
@@ -117,20 +118,42 @@ describe('demo browsing and owner boundaries', () => {
 describe('demo administration', () => {
   beforeEach(() => signIn('demo-admin'));
   it('approves a pending shop, then removes it from public results when disabled', async () => {
-    await api.moderateShop('shop-7', 'APPROVED');
+    await api.moderateShop('shop-7', 'APPROVED', null, version('shop-7'));
     expect((await api.getShops('public')).some(shop => shop.id === 'shop-7')).toBe(true);
     await api.setShopActive('shop-7', false);
     expect((await api.getShops('public')).some(shop => shop.id === 'shop-7')).toBe(false);
     expect((await api.getShops('admin')).find(shop => shop.id === 'shop-7').is_active).toBe(false);
   });
   it('stores a rejection reason and clears it on approval', async () => {
-    await api.moderateShop('shop-7', 'REJECTED', 'Please provide a complete address.');
+    await api.moderateShop('shop-7', 'REJECTED', 'Please provide a complete address.', version('shop-7'));
     expect(stored().shops.find(shop => shop.id === 'shop-7').rejection_reason).toBe('Please provide a complete address.');
-    await api.moderateShop('shop-7', 'APPROVED');
+    await api.moderateShop('shop-7', 'APPROVED', null, version('shop-7'));
     expect(stored().shops.find(shop => shop.id === 'shop-7').rejection_reason).toBeNull();
   });
   it('prevents deleting a category that still has shops', async () => {
     await expect(api.deleteCategory('category-1')).rejects.toThrow('Move shops to another category');
     expect(stored().categories.some(category => category.id === 'category-1')).toBe(true);
+  });
+  it('rejects an approval when the owner changed the reviewed content', async () => {
+    const reviewedVersion = version('shop-7');
+    signIn('demo-owner');
+    await api.saveShop({ id: 'shop-7', description: 'Changed after the administrator opened the review.' });
+    expect(version('shop-7')).not.toBe(reviewedVersion);
+    signIn('demo-admin');
+    await expect(api.moderateShop('shop-7', 'APPROVED', null, reviewedVersion)).rejects.toThrow('Shop information changed.');
+    expect(stored().shops.find(shop => shop.id === 'shop-7').approval_status).toBe('PENDING');
+    await api.moderateShop('shop-7', 'APPROVED', null, version('shop-7'));
+    expect(stored().shops.find(shop => shop.id === 'shop-7').approval_status).toBe('APPROVED');
+  });
+  it('advances review versions for status, activation, and moderation writes', async () => {
+    const before = version('shop-7');
+    await api.setStatus('shop-7', 'OPEN');
+    const afterStatus = version('shop-7');
+    expect(afterStatus > before).toBe(true);
+    await api.setShopActive('shop-7', false);
+    const afterActive = version('shop-7');
+    expect(afterActive > afterStatus).toBe(true);
+    await api.moderateShop('shop-7', 'REJECTED', null, afterActive);
+    expect(version('shop-7') > afterActive).toBe(true);
   });
 });

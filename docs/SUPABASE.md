@@ -5,7 +5,7 @@ The React client connects directly to Supabase Auth, PostgreSQL, Storage, and Re
 ## Create the backend
 
 1. Create a Supabase project. Keep its database password and secret/service-role key out of the frontend and Git.
-2. Apply `supabase/migrations/202611240001_initial_schema.sql` once using the Supabase SQL editor in a fresh project, or use the CLI:
+2. Apply every SQL file in `supabase/migrations/` in filename order using the Supabase SQL editor in a fresh project, or use the CLI. Existing installations apply only migrations they have not run:
 
    ```sh
    supabase login
@@ -16,30 +16,21 @@ The React client connects directly to Supabase Auth, PostgreSQL, Storage, and Re
 3. Copy `.env.example` to `.env.local`, set your Supabase URL and public client key, then restart Vite. A Supabase **publishable** key is preferred; a legacy **anon** key also works. Neither grants administrator access: database policies check the signed-in user. Never put a secret or service-role key in a `VITE_` variable.
 4. In Authentication → URL configuration, set the deployed app URL as Site URL and add your permitted callback URLs, including your deployment origin and `http://localhost:5173/**` for local development. Use exact production origins, not unrestricted production wildcards.
 5. Enable email/password login and email confirmation. Configure production SMTP and appropriate email rate limits before launch. Password recovery must be allowed to redirect back to the app's reset-password page.
-6. Keep Realtime enabled and allow public broadcast channels. The migration adds `shops` and `categories` to the `supabase_realtime` publication and creates the `shop-images` bucket automatically.
+6. Keep Realtime enabled and allow public broadcast channels. The migrations add `shops`, `categories`, and `profiles` to the `supabase_realtime` publication and create the `shop-images` bucket automatically.
 
 The migration seeds only categories. Production starts with no shops or fake accounts. Normal visitors can browse without authentication; registrations create shop-owner accounts.
 
-## First administrator
+## Sole administrator
 
-Register a real account through the app and confirm its email first. In the trusted Supabase SQL editor, replace the email below and execute:
+Register your account and confirm its email, then run [`setup/assign-sole-admin.sql`](../supabase/setup/assign-sole-admin.sql) in the trusted SQL Editor with the intended email. This validates the account and assigns sole administration atomically. A unique partial index permits at most one administrator; signed-in clients, including admins, cannot change roles or spoof profile email. Only trusted database maintenance can transfer administration.
 
-```sql
-update public.profiles
-set role = 'admin'
-where id = (
-  select id from auth.users
-  where lower(email) = lower('your-admin@example.com')
-);
-```
-
-Verify that exactly one intended profile changed. Sign out and back in to refresh the frontend profile. Admin privileges are always read from the protected `profiles` table, so changing `user_metadata.role` cannot grant access.
+Verify exactly your account is returned. Sign out and back in, then open `/admin/dashboard`. Admin privileges come from the protected `profiles` table, never `user_metadata.role`. See [the step-by-step production guide](ADMIN_ACCESS_AND_DEPLOYMENT.md).
 
 ## Data and approval model
 
 | Table | Access |
 | --- | --- |
-| `profiles` | An authenticated user reads/updates their own name and mobile number. Admins can read all registrations and manage roles. Email comes from Auth; a user cannot spoof it through the profile API. |
+| `profiles` | An authenticated user reads/updates their own name and mobile number. The admin can read owner registrations. Roles are managed only through trusted SQL, and email comes from Auth; neither can be changed by a browser client. |
 | `categories` | Everyone can read. Only admins can insert, rename, or delete. A referenced category cannot be deleted. |
 | `shops` | Visitors read only `APPROVED` + active rows. Owners additionally read and update their own shops. Admins manage every shop. |
 
@@ -48,6 +39,8 @@ Each shop belongs to one owner, and there is no unique constraint on `owner_id`;
 Owner inserts must be `PENDING` and active. Owners cannot set approval, rejection notes, activation, ownership, or identities through direct API calls. Owners may change status without losing approval. Changes to other shop content, including name, address, category, hours, and the image path, return the shop to `PENDING` and clear any previous rejection note. The admin can then approve the changed listing. Rejected shops can be edited and resubmitted through the same path. Approval clears private rejection notes before a row becomes public.
 
 All timestamps are database-generated. `status_updated_at` changes only when `status` actually changes; sending a fabricated timestamp from the browser does not affect it. `created_at` cannot be rewritten through updates.
+
+The moderation UI sends the reviewed `updated_at` value as an atomic update condition. A concurrent shop change blocks approval/rejection and requires review of the current listing.
 
 ## Images
 
